@@ -23,6 +23,8 @@
   #legend{padding:4px 8px;font-size:11px;display:flex;flex-wrap:wrap;gap:8px}
   #legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
   .lg{cursor:pointer;user-select:none}
+  .arr{background:none;border:0}
+  .arr div{font-size:11px;line-height:12px;text-align:center;text-shadow:0 0 2px #fff}
 </style>
 </head>
 <body>
@@ -37,6 +39,9 @@
     <label>Long<select id="selLng"></select></label>
     <label>Kategori<select id="selCat"></select></label>
     <label>Label<select id="selLbl"></select></label>
+    <label>Rute<select id="selRoute"></select></label>
+    <label>Urutan<select id="selSeq"></select></label>
+    <label>Garis rute<select id="selRf"><option value="">(pilih kolom Rute)</option></select></label>
   </div>
   <div id="legend"></div>
   <div id="map"></div>
@@ -49,9 +54,11 @@ const NAMES = {
   lat:['lat','latitude','y'],
   lng:['lng','lon','long','longitude','x'],
   cat:['kategori','category','class','cluster','salesman','channel','status'],
-  lbl:['nama','name','outlet','outletname','nama outlet','outlet name','id']
+  lbl:['nama','name','outlet','outletname','nama outlet','outlet name','id'],
+  route:['route_id','routeid','route','rute','kode rute','id rute'],
+  seq:['sequence','seq','urutan','stop','stop_no','sequence_no','no urut','no_urut']
 };
-let map, layerPts, layerBd, hi, headers = [], rows = [], meta = null, markers = [], fromMap = false, hidden = new Set();
+let map, layerPts, layerBd, hi, headers = [], rows = [], meta = null, markers = [], fromMap = false, hidden = new Set(), layerLines, validPts = {}, routes = {}, routeIdx = {};
 const $ = id => document.getElementById(id);
 const inExcel = () => typeof Excel !== 'undefined' && typeof Office !== 'undefined' && Office.context && Office.context.host;
 const setStatus = t => $('status').textContent = t;
@@ -64,6 +71,7 @@ function initMap(){
   osm.addTo(map);
   L.control.layers({'Peta jalan':osm,'Satelit':sat}, null, {position:'topright'}).addTo(map);
   layerBd = L.layerGroup().addTo(map);
+  layerLines = L.layerGroup().addTo(map);
   layerPts = L.layerGroup().addTo(map);
   hi = L.circleMarker([0,0], {radius:13, color:'#111', weight:3, fillOpacity:0}).addTo(map);
   map.removeLayer(hi);
@@ -75,7 +83,7 @@ function findCol(names){
 }
 function fillSelects(){
   const opts = ['<option value="-1">(tidak ada)</option>'].concat(headers.map((h,i)=>`<option value="${i}">${String(h).replace(/</g,'&lt;')}</option>`)).join('');
-  [['selLat','lat'],['selLng','lng'],['selCat','cat'],['selLbl','lbl']].forEach(([id,k])=>{
+  [['selLat','lat'],['selLng','lng'],['selCat','cat'],['selLbl','lbl'],['selRoute','route'],['selSeq','seq']].forEach(([id,k])=>{
     $(id).innerHTML = opts;
     $(id).value = findCol(NAMES[k]);
     $(id).onchange = draw;
@@ -84,11 +92,11 @@ function fillSelects(){
 
 // ---------- Gambar titik ----------
 function draw(){
-  layerPts.clearLayers(); markers = []; hidden = new Set();
+  layerPts.clearLayers(); layerLines.clearLayers(); markers = []; hidden = new Set(); validPts = {};
   const iLat=+$('selLat').value, iLng=+$('selLng').value, iCat=+$('selCat').value, iLbl=+$('selLbl').value;
   if(iLat<0||iLng<0){ setStatus('Kolom Lat/Long belum terdeteksi — pilih manual di dropdown.'); return; }
   const esc = t => String(t).replace(/</g,'&lt;');
-  const catOf = row => iCat>=0 ? String(row[iCat]) : 'Titik';
+  const catOf = row => { if(iCat<0) return 'Titik'; const v = String(row[iCat]).trim(); return v==='' ? '(kosong)' : v; };
   const counts = {};
   rows.forEach(row=>{ const c=catOf(row); counts[c]=(counts[c]||0)+1; });
   const sorted = Object.entries(counts).sort((a,b)=>b[1]-a[1]);
@@ -109,13 +117,14 @@ function draw(){
       L.popup().setLatLng(e.latlng).setContent(`<b>${esc(lbl)}</b><br>${esc(cat)}<br><a href="${sv}" target="_blank">Street View</a>`).openOn(map);
       selectRow(i);
     });
-    markers[i] = m; pts.push([lat,lng]); n++;
+    markers[i] = m; validPts[i] = [lat,lng]; pts.push([lat,lng]); n++;
   });
   const items = sorted.slice(0,TOP).map(([c,v])=>[c, `${c} (${v})`, colors[c]]);
   if(restCount>0) items.push(['Lainnya', `Lainnya: ${sorted.length-TOP} kategori (${restCount})`, '#9ca3af']);
   $('legend').innerHTML = items.map(it=>`<span class="lg" title="Klik untuk sembunyikan/tampilkan"><i style="background:${it[2]}"></i>${esc(it[1])}</span>`).join('');
   document.querySelectorAll('#legend .lg').forEach((el,k)=>{ el.onclick = ()=>toggleGroup(items[k][0], el); });
   if(pts.length) map.fitBounds(L.latLngBounds(pts).pad(.1));
+  buildRoutes();
   setStatus(`${n} titik tampil` + (bad?`, ${bad} baris dilewati (koordinat tidak valid)`:'') + '. Klik legenda untuk sembunyikan kategori.');
 }
 
@@ -124,6 +133,58 @@ function toggleGroup(g, el){
   if(off) hidden.add(g); else hidden.delete(g);
   el.style.opacity = off ? .35 : 1;
   markers.forEach(m=>{ if(m && m._grp===g){ if(off) layerPts.removeLayer(m); else layerPts.addLayer(m); } });
+}
+
+function buildRoutes(){
+  const iR=+$('selRoute').value, iS=+$('selSeq').value, sel=$('selRf');
+  routes = {}; routeIdx = {};
+  layerLines.clearLayers();
+  if(iR<0){ sel.innerHTML='<option value="">(pilih kolom Rute)</option>'; sel.disabled=true; return; }
+  sel.disabled=false;
+  Object.keys(validPts).forEach(k=>{
+    const i=+k, r=String(rows[i][iR]).trim();
+    if(r==='') return;
+    (routes[r] = routes[r] || []).push({i, p:validPts[i], s: iS>=0 ? parseFloat(rows[i][iS]) : NaN});
+  });
+  const key = x => isNaN(x.s) ? x.i : x.s;
+  const ids = Object.keys(routes);
+  ids.forEach((r,k)=>{ routes[r].sort((a,b)=> (key(a)-key(b)) || (a.i-b.i)); routeIdx[r]=k; });
+  const esc = t => String(t).replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  sel.innerHTML = '<option value="">(tanpa garis)</option><option value="__all">Semua rute ('+ids.length+')</option>' +
+    ids.slice().sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(r=>`<option value="${esc(r)}">${esc(r)} (${routes[r].length} titik)</option>`).join('');
+  sel.value = (ids.length>0 && ids.length<=300) ? '__all' : '';
+  drawRoutes();
+}
+
+function drawRoutes(){
+  layerLines.clearLayers();
+  const v=$('selRf').value;
+  if(!v) return;
+  const ids = v==='__all' ? Object.keys(routes) : [v];
+  let segs=0; ids.forEach(r=>{ segs += Math.max(0, routes[r].length-1); });
+  const arrows = segs<=500;
+  ids.forEach(r=>{
+    const arr=routes[r]; if(!arr || arr.length<2) return;
+    const col = `hsl(${(routeIdx[r]*67)%360},70%,42%)`;
+    const ll = arr.map(x=>x.p);
+    const pl = L.polyline(ll, {color:col, weight: v==='__all'?2.5:4, opacity:.85}).addTo(layerLines);
+    pl.bindTooltip('Rute '+r+' ('+arr.length+' titik)', {sticky:true});
+    pl.bringToBack();
+    L.circleMarker(ll[0], {radius:8, color:'#16a34a', weight:3, fillOpacity:0, interactive:false}).addTo(layerLines);
+    if(arrows){
+      for(let j=0;j<ll.length-1;j++){
+        const a=ll[j], b=ll[j+1];
+        if(a[0]===b[0] && a[1]===b[1]) continue;
+        const mid=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+        const brg=Math.atan2((b[1]-a[1])*Math.cos(mid[0]*Math.PI/180),(b[0]-a[0]))*180/Math.PI;
+        L.marker(mid, {interactive:false, icon:L.divIcon({className:'arr', html:'<div style="transform:rotate('+brg+'deg);color:'+col+'">&#9650;</div>', iconSize:[12,12], iconAnchor:[6,6]})}).addTo(layerLines);
+      }
+    }
+  });
+  if(v!=='__all' && routes[v] && routes[v].length>1){
+    map.fitBounds(L.latLngBounds(routes[v].map(x=>x.p)).pad(.2));
+    setStatus('Rute '+v+': '+routes[v].length+' titik. Lingkaran hijau = titik awal, panah = arah kunjungan.');
+  }
 }
 
 function highlight(i, pan){
@@ -191,13 +252,17 @@ $('fileBd').addEventListener('change', async ev=>{
 
 // ---------- Data contoh (untuk uji di luar Excel) ----------
 $('btnDemo').onclick = ()=>{
-  headers = ['Nama Outlet','Lat','Long','Kategori'];
+  headers = ['Nama Outlet','Lat','Long','Kategori','Rute'];
   const cats = ['Aktif','Pasif','Baru']; rows = [];
-  for(let i=0;i<60;i++) rows.push(['Toko '+(i+1), -7.78+(Math.random()-.5)*.12, 110.37+(Math.random()-.5)*.12, cats[i%3]]);
+  for(let r=0;r<4;r++){
+    let la=-7.78+(Math.random()-.5)*.08, lo=110.37+(Math.random()-.5)*.08;
+    for(let j=0;j<15;j++){ la+=(Math.random()-.4)*.012; lo+=(Math.random()-.4)*.012; rows.push(['Toko '+(rows.length+1), la, lo, cats[j%3], 'R'+(r+1)]); }
+  }
   meta = null; fillSelects(); draw();
 };
 
 $('btnLoad').onclick = loadFromExcel;
+$('selRf').onchange = drawRoutes;
 
 initMap();
 if(typeof Office !== 'undefined'){
