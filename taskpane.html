@@ -84,7 +84,7 @@ function findCol(names){
 function fillSelects(){
   const opts = ['<option value="-1">(tidak ada)</option>'].concat(headers.map((h,i)=>`<option value="${i}">${String(h).replace(/</g,'&lt;')}</option>`)).join('');
   [['selLat','lat'],['selLng','lng'],['selCat','cat'],['selLbl','lbl'],['selRoute','route'],['selSeq','seq']].forEach(([id,k])=>{
-    $(id).innerHTML = opts;
+    $(id).innerHTML = (id==='selSeq') ? opts.replace('(tidak ada)</option>', '(tidak ada)</option><option value="-2">Urut otomatis (titik terdekat)</option>') : opts;
     $(id).value = findCol(NAMES[k]);
     $(id).onchange = draw;
   });
@@ -135,6 +135,22 @@ function toggleGroup(g, el){
   markers.forEach(m=>{ if(m && m._grp===g){ if(off) layerPts.removeLayer(m); else layerPts.addLayer(m); } });
 }
 
+function nnOrder(arr, startIdx){
+  const n=arr.length, used=new Array(n).fill(false), out=[];
+  let cur=startIdx; used[cur]=true; out.push(arr[cur]);
+  const cosl=Math.cos(arr[cur].p[0]*Math.PI/180);
+  for(let k=1;k<n;k++){
+    const c=arr[cur].p; let best=-1, bd=Infinity;
+    for(let j=0;j<n;j++){
+      if(used[j]) continue;
+      const dx=(arr[j].p[1]-c[1])*cosl, dy=arr[j].p[0]-c[0], d=dx*dx+dy*dy;
+      if(d<bd){ bd=d; best=j; }
+    }
+    used[best]=true; out.push(arr[best]); cur=best;
+  }
+  return out;
+}
+
 function buildRoutes(){
   const iR=+$('selRoute').value, iS=+$('selSeq').value, sel=$('selRf');
   routes = {}; routeIdx = {};
@@ -148,7 +164,17 @@ function buildRoutes(){
   });
   const key = x => isNaN(x.s) ? x.i : x.s;
   const ids = Object.keys(routes);
-  ids.forEach((r,k)=>{ routes[r].sort((a,b)=> (key(a)-key(b)) || (a.i-b.i)); routeIdx[r]=k; });
+  const iT = headers.findIndex(h=>['type','tipe','jenis','tipe outlet'].includes(String(h).trim().toLowerCase()));
+  ids.forEach((r,k)=>{
+    if(iS===-2 && routes[r].length>1 && routes[r].length<=2000){
+      let st = 0;
+      if(iT>=0){ const d = routes[r].findIndex(x=>/^(depot|dc|gudang|warehouse)/i.test(String(rows[x.i][iT]).trim())); if(d>=0) st=d; }
+      routes[r] = nnOrder(routes[r], st);
+    } else {
+      routes[r].sort((a,b)=> (key(a)-key(b)) || (a.i-b.i));
+    }
+    routeIdx[r]=k;
+  });
   const esc = t => String(t).replace(/</g,'&lt;').replace(/"/g,'&quot;');
   sel.innerHTML = '<option value="">(tanpa garis)</option><option value="__all">Semua rute ('+ids.length+')</option>' +
     ids.slice().sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(r=>`<option value="${esc(r)}">${esc(r)} (${routes[r].length} titik)</option>`).join('');
