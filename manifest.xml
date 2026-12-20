@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:type="TaskPaneApp">
+  <Id>7c1e5a52-3f0b-4d58-9b7a-2f6d8c41a9e3</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Data Rocks - salesroute.id</ProviderName>
+  <DefaultLocale>id-ID</DefaultLocale>
+  <DisplayName DefaultValue="Boundary Point Map"/>
+  <Description DefaultValue="Tampilkan titik outlet dan boundary dari range Excel di peta."/>
+  <IconUrl DefaultValue="https://GANTI-HOST/icon.png"/>
+  <HighResolutionIconUrl DefaultValue="https://GANTI-HOST/icon.png"/>
+  <SupportUrl DefaultValue="https://www.salesroute.id"/>
+  <Hosts>
+    <Host Name="Workbook"/>
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://GANTI-HOST/taskpane.html"/>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+</OfficeApp>

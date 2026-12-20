@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Boundary Point Map for Excel</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  html,body{height:100%;margin:0;font:13px "Segoe UI",system-ui,sans-serif;color:#1f2937}
+  #app{display:flex;flex-direction:column;height:100%}
+  .bar{padding:8px;background:#f3f4f6;border-bottom:1px solid #d1d5db;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  button,.fbtn{background:#1d4ed8;color:#fff;border:0;border-radius:4px;padding:6px 10px;cursor:pointer;font-size:12px}
+  button.sec,.fbtn{background:#fff;color:#1d4ed8;border:1px solid #1d4ed8}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .fbtn input{display:none}
+  .cols{display:flex;gap:6px;flex-wrap:wrap;padding:6px 8px;border-bottom:1px solid #e5e7eb;font-size:11px}
+  .cols label{display:flex;flex-direction:column;gap:2px}
+  .cols select{max-width:110px;font-size:11px}
+  #map{flex:1;min-height:200px}
+  #status{padding:5px 8px;font-size:11px;background:#f9fafb;border-top:1px solid #e5e7eb}
+  #legend{padding:4px 8px;font-size:11px;display:flex;flex-wrap:wrap;gap:8px}
+  #legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="bar">
+    <button id="btnLoad">Ambil dari range terpilih</button>
+    <label class="fbtn">Boundary GeoJSON<input type="file" id="fileBd" accept=".geojson,.json"></label>
+    <button class="sec" id="btnDemo">Data contoh</button>
+  </div>
+  <div class="cols">
+    <label>Lat<select id="selLat"></select></label>
+    <label>Long<select id="selLng"></select></label>
+    <label>Kategori<select id="selCat"></select></label>
+    <label>Label<select id="selLbl"></select></label>
+  </div>
+  <div id="legend"></div>
+  <div id="map"></div>
+  <div id="status">Pilih range (dengan baris header) lalu klik "Ambil dari range terpilih". Satu sel saja = pakai seluruh used range sheet.</div>
+</div>
+
+<script>
+const PALETTE = ['#1d4ed8','#dc2626','#16a34a','#f59e0b','#7c3aed','#0891b2','#db2777','#65a30d','#ea580c','#475569'];
+const NAMES = {
+  lat:['lat','latitude','y'],
+  lng:['lng','lon','long','longitude','x'],
+  cat:['kategori','category','class','cluster','salesman','channel','status'],
+  lbl:['nama','name','outlet','outletname','nama outlet','outlet name','id']
+};
+let map, layerPts, layerBd, hi, headers = [], rows = [], meta = null, markers = [], fromMap = false;
+const $ = id => document.getElementById(id);
+const inExcel = () => typeof Excel !== 'undefined' && typeof Office !== 'undefined' && Office.context && Office.context.host;
+const setStatus = t => $('status').textContent = t;
+
+// ---------- Peta ----------
+function initMap(){
+  map = L.map('map', {preferCanvas:true}).setView([-7.78,110.37], 11);
+  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'&copy; OpenStreetMap'});
+  const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {maxZoom:19, attribution:'Esri World Imagery'});
+  osm.addTo(map);
+  L.control.layers({'Peta jalan':osm,'Satelit':sat}, null, {position:'topright'}).addTo(map);
+  layerBd = L.layerGroup().addTo(map);
+  layerPts = L.layerGroup().addTo(map);
+  hi = L.circleMarker([0,0], {radius:13, color:'#111', weight:3, fillOpacity:0}).addTo(map);
+  map.removeLayer(hi);
+}
+
+// ---------- Kolom ----------
+function findCol(names){
+  return headers.findIndex(h => names.includes(String(h).trim().toLowerCase()));
+}
+function fillSelects(){
+  const opts = ['<option value="-1">(tidak ada)</option>'].concat(headers.map((h,i)=>`<option value="${i}">${String(h).replace(/</g,'&lt;')}</option>`)).join('');
+  [['selLat','lat'],['selLng','lng'],['selCat','cat'],['selLbl','lbl']].forEach(([id,k])=>{
+    $(id).innerHTML = opts;
+    $(id).value = findCol(NAMES[k]);
+    $(id).onchange = draw;
+  });
+}
+
+// ---------- Gambar titik ----------
+function draw(){
+  layerPts.clearLayers(); markers = [];
+  const iLat=+$('selLat').value, iLng=+$('selLng').value, iCat=+$('selCat').value, iLbl=+$('selLbl').value;
+  if(iLat<0||iLng<0){ setStatus('Kolom Lat/Long belum terdeteksi — pilih manual di dropdown.'); return; }
+  const colors = {}; let n=0, bad=0; const pts=[];
+  rows.forEach((row,i)=>{
+    const lat = parseFloat(String(row[iLat]).replace(',','.')), lng = parseFloat(String(row[iLng]).replace(',','.'));
+    if(isNaN(lat)||isNaN(lng)||Math.abs(lat)>90||Math.abs(lng)>180){ bad++; return; }
+    const cat = iCat>=0 ? String(row[iCat]) : 'Titik';
+    if(!(cat in colors)) colors[cat] = PALETTE[Object.keys(colors).length % PALETTE.length];
+    const m = L.circleMarker([lat,lng], {radius:5, color:'#fff', weight:1, fillColor:colors[cat], fillOpacity:.9}).addTo(layerPts);
+    m.on('click', e => {
+      const lbl = iLbl>=0 ? row[iLbl] : ('Baris '+(i+1));
+      const sv = `https://www.google.com/maps?q=&layer=c&cbll=${lat},${lng}`;
+      L.popup().setLatLng(e.latlng).setContent(`<b>${String(lbl).replace(/</g,'&lt;')}</b><br>${cat}<br><a href="${sv}" target="_blank">Street View</a>`).openOn(map);
+      selectRow(i);
+    });
+    markers[i] = m; pts.push([lat,lng]); n++;
+  });
+  $('legend').innerHTML = Object.entries(colors).map(([c,col])=>`<span><i style="background:${col}"></i>${c.replace(/</g,'&lt;')}</span>`).join('');
+  if(pts.length) map.fitBounds(L.latLngBounds(pts).pad(.1));
+  setStatus(`${n} titik tampil` + (bad?`, ${bad} baris dilewati (koordinat tidak valid)`:'') + '.');
+}
+
+function highlight(i, pan){
+  const m = markers[i]; if(!m) return;
+  hi.setLatLng(m.getLatLng()).addTo(map).bringToFront();
+  if(pan) map.panTo(m.getLatLng());
+}
+
+// ---------- Excel: baca range ----------
+async function loadFromExcel(){
+  try{
+    await Excel.run(async ctx=>{
+      let r = ctx.workbook.getSelectedRange(); r.load('rowCount'); await ctx.sync();
+      if(r.rowCount < 2) r = ctx.workbook.worksheets.getActiveWorksheet().getUsedRange(true);
+      r.load('values,rowIndex,columnIndex,columnCount'); r.worksheet.load('name');
+      await ctx.sync();
+      const v = r.values;
+      if(v.length < 2){ setStatus('Range kosong atau tidak ada baris data.'); return; }
+      headers = v[0]; rows = v.slice(1);
+      meta = {sheet:r.worksheet.name, row0:r.rowIndex, col0:r.columnIndex, ncol:r.columnCount};
+      fillSelects(); draw();
+    });
+  }catch(e){ setStatus('Gagal baca range: '+e.message); }
+}
+
+// ---------- Excel: klik titik -> sorot baris ----------
+async function selectRow(i){
+  if(!inExcel() || !meta) return;
+  fromMap = true;
+  try{
+    await Excel.run(async ctx=>{
+      const rg = ctx.workbook.worksheets.getItem(meta.sheet).getRangeByIndexes(meta.row0+1+i, meta.col0, 1, meta.ncol);
+      rg.select(); await ctx.sync();
+    });
+  }catch(e){}
+  setTimeout(()=>fromMap=false, 400);
+  highlight(i,false);
+}
+
+// ---------- Excel: pilih baris di sheet -> titik disorot ----------
+async function onSheetSelection(){
+  if(!meta || fromMap) return;
+  try{
+    await Excel.run(async ctx=>{
+      const r = ctx.workbook.getSelectedRange(); r.load('rowIndex,rowCount'); r.worksheet.load('name');
+      await ctx.sync();
+      if(r.worksheet.name !== meta.sheet || r.rowCount !== 1) return;
+      const i = r.rowIndex - meta.row0 - 1;
+      if(i>=0 && i<rows.length) highlight(i,true);
+    });
+  }catch(e){}
+}
+
+// ---------- Boundary GeoJSON ----------
+$('fileBd').addEventListener('change', async ev=>{
+  const f = ev.target.files[0]; if(!f) return;
+  try{
+    const gj = JSON.parse(await f.text());
+    layerBd.clearLayers();
+    const g = L.geoJSON(gj, {style:{color:'#d9480f', weight:2, fillColor:'#d9480f', fillOpacity:.06}}).addTo(layerBd);
+    if(!markers.length) map.fitBounds(g.getBounds());
+    setStatus('Boundary dimuat: '+f.name);
+  }catch(e){ setStatus('GeoJSON tidak valid: '+e.message); }
+});
+
+// ---------- Data contoh (untuk uji di luar Excel) ----------
+$('btnDemo').onclick = ()=>{
+  headers = ['Nama Outlet','Lat','Long','Kategori'];
+  const cats = ['Aktif','Pasif','Baru']; rows = [];
+  for(let i=0;i<60;i++) rows.push(['Toko '+(i+1), -7.78+(Math.random()-.5)*.12, 110.37+(Math.random()-.5)*.12, cats[i%3]]);
+  meta = null; fillSelects(); draw();
+};
+
+$('btnLoad').onclick = loadFromExcel;
+
+initMap();
+if(typeof Office !== 'undefined'){
+  Office.onReady(info=>{
+    if(info.host === Office.HostType.Excel){
+      Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, onSheetSelection);
+    } else {
+      $('btnLoad').disabled = true;
+      setStatus('Dibuka di luar Excel: tombol range nonaktif. Coba "Data contoh".');
+    }
+  });
+} else {
+  $('btnLoad').disabled = true;
+}
+</script>
+</body>
+</html>
