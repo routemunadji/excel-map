@@ -22,6 +22,7 @@
   #status{padding:5px 8px;font-size:11px;background:#f9fafb;border-top:1px solid #e5e7eb}
   #legend{padding:4px 8px;font-size:11px;display:flex;flex-wrap:wrap;gap:8px}
   #legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
+  .lg{cursor:pointer;user-select:none}
 </style>
 </head>
 <body>
@@ -50,7 +51,7 @@ const NAMES = {
   cat:['kategori','category','class','cluster','salesman','channel','status'],
   lbl:['nama','name','outlet','outletname','nama outlet','outlet name','id']
 };
-let map, layerPts, layerBd, hi, headers = [], rows = [], meta = null, markers = [], fromMap = false;
+let map, layerPts, layerBd, hi, headers = [], rows = [], meta = null, markers = [], fromMap = false, hidden = new Set();
 const $ = id => document.getElementById(id);
 const inExcel = () => typeof Excel !== 'undefined' && typeof Office !== 'undefined' && Office.context && Office.context.host;
 const setStatus = t => $('status').textContent = t;
@@ -83,27 +84,46 @@ function fillSelects(){
 
 // ---------- Gambar titik ----------
 function draw(){
-  layerPts.clearLayers(); markers = [];
+  layerPts.clearLayers(); markers = []; hidden = new Set();
   const iLat=+$('selLat').value, iLng=+$('selLng').value, iCat=+$('selCat').value, iLbl=+$('selLbl').value;
   if(iLat<0||iLng<0){ setStatus('Kolom Lat/Long belum terdeteksi — pilih manual di dropdown.'); return; }
-  const colors = {}; let n=0, bad=0; const pts=[];
+  const esc = t => String(t).replace(/</g,'&lt;');
+  const catOf = row => iCat>=0 ? String(row[iCat]) : 'Titik';
+  const counts = {};
+  rows.forEach(row=>{ const c=catOf(row); counts[c]=(counts[c]||0)+1; });
+  const sorted = Object.entries(counts).sort((a,b)=>b[1]-a[1]);
+  const TOP = 8, colors = {};
+  sorted.slice(0,TOP).forEach(([c],k)=>{ colors[c]=PALETTE[k]; });
+  const restCount = sorted.slice(TOP).reduce((t,e)=>t+e[1],0);
+  let n=0, bad=0; const pts=[];
   rows.forEach((row,i)=>{
     const lat = parseFloat(String(row[iLat]).replace(',','.')), lng = parseFloat(String(row[iLng]).replace(',','.'));
     if(isNaN(lat)||isNaN(lng)||Math.abs(lat)>90||Math.abs(lng)>180){ bad++; return; }
-    const cat = iCat>=0 ? String(row[iCat]) : 'Titik';
-    if(!(cat in colors)) colors[cat] = PALETTE[Object.keys(colors).length % PALETTE.length];
-    const m = L.circleMarker([lat,lng], {radius:5, color:'#fff', weight:1, fillColor:colors[cat], fillOpacity:.9}).addTo(layerPts);
+    const cat = catOf(row);
+    const g = (cat in colors) ? cat : 'Lainnya';
+    const m = L.circleMarker([lat,lng], {radius:5, color:'#fff', weight:1, fillColor:(g==='Lainnya'?'#9ca3af':colors[g]), fillOpacity:.9}).addTo(layerPts);
+    m._grp = g;
     m.on('click', e => {
       const lbl = iLbl>=0 ? row[iLbl] : ('Baris '+(i+1));
       const sv = `https://www.google.com/maps?q=&layer=c&cbll=${lat},${lng}`;
-      L.popup().setLatLng(e.latlng).setContent(`<b>${String(lbl).replace(/</g,'&lt;')}</b><br>${cat}<br><a href="${sv}" target="_blank">Street View</a>`).openOn(map);
+      L.popup().setLatLng(e.latlng).setContent(`<b>${esc(lbl)}</b><br>${esc(cat)}<br><a href="${sv}" target="_blank">Street View</a>`).openOn(map);
       selectRow(i);
     });
     markers[i] = m; pts.push([lat,lng]); n++;
   });
-  $('legend').innerHTML = Object.entries(colors).map(([c,col])=>`<span><i style="background:${col}"></i>${c.replace(/</g,'&lt;')}</span>`).join('');
+  const items = sorted.slice(0,TOP).map(([c,v])=>[c, `${c} (${v})`, colors[c]]);
+  if(restCount>0) items.push(['Lainnya', `Lainnya: ${sorted.length-TOP} kategori (${restCount})`, '#9ca3af']);
+  $('legend').innerHTML = items.map(it=>`<span class="lg" title="Klik untuk sembunyikan/tampilkan"><i style="background:${it[2]}"></i>${esc(it[1])}</span>`).join('');
+  document.querySelectorAll('#legend .lg').forEach((el,k)=>{ el.onclick = ()=>toggleGroup(items[k][0], el); });
   if(pts.length) map.fitBounds(L.latLngBounds(pts).pad(.1));
-  setStatus(`${n} titik tampil` + (bad?`, ${bad} baris dilewati (koordinat tidak valid)`:'') + '.');
+  setStatus(`${n} titik tampil` + (bad?`, ${bad} baris dilewati (koordinat tidak valid)`:'') + '. Klik legenda untuk sembunyikan kategori.');
+}
+
+function toggleGroup(g, el){
+  const off = !hidden.has(g);
+  if(off) hidden.add(g); else hidden.delete(g);
+  el.style.opacity = off ? .35 : 1;
+  markers.forEach(m=>{ if(m && m._grp===g){ if(off) layerPts.removeLayer(m); else layerPts.addLayer(m); } });
 }
 
 function highlight(i, pan){
